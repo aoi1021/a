@@ -461,6 +461,10 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
   fire: 'Mouse0',
   dash: 'Mouse2',
   reload: 'KeyR',
+  camera: 'KeyV',
+  cameraOrbit: 'Mouse1',
+  cameraZoomIn: 'WheelUp',
+  cameraZoomOut: 'WheelDown',
 };
 
 export function formatKeyCode(code: string): string {
@@ -468,6 +472,8 @@ export function formatKeyCode(code: string): string {
   if (code === 'Mouse0') return '左クリック';
   if (code === 'Mouse1') return '中クリック';
   if (code === 'Mouse2') return '右クリック';
+  if (code === 'WheelUp') return 'ホイール上';
+  if (code === 'WheelDown') return 'ホイール下';
   if (code === 'AltLeft') return '左Alt';
   if (code === 'AltRight') return '右Alt';
   if (code === 'ShiftLeft') return '左Shift';

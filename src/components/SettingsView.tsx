@@ -23,6 +23,10 @@ const BIND_ITEMS: Array<{ key: keyof KeyBindings; label: string; note: string }>
   { key: 'fire', label: '発射（ADS中のみ）', note: '初期: 左クリック' },
   { key: 'dash', label: 'ダッシュ（瞬間加速）', note: 'CD 3.0s / 初期: 右クリック' },
   { key: 'reload', label: '手動リロード', note: '初期: R' },
+  { key: 'camera', label: '視点切替', note: '初期: V（一人称 / 三人称 / 見下ろし）' },
+  { key: 'cameraOrbit', label: '視点回転（長押し）', note: '初期: 中クリック' },
+  { key: 'cameraZoomIn', label: 'ズームイン', note: '初期: ホイール上' },
+  { key: 'cameraZoomOut', label: 'ズームアウト', note: '初期: ホイール下' },
 ];
 
 export function SettingsView({ bindings, onChangeBindings }: Props) {
@@ -53,14 +57,27 @@ export function SettingsView({ bindings, onChangeBindings }: Props) {
       sound.playClick();
     };
 
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onChangeBindings({
+        ...bindings,
+        [capturing]: e.deltaY < 0 ? 'WheelUp' : 'WheelDown',
+      });
+      setCapturing(null);
+      sound.playClick();
+    };
+
     const onCtx = (e: MouseEvent) => e.preventDefault();
 
     window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('wheel', onWheel, { capture: true, passive: false });
     window.addEventListener('contextmenu', onCtx, true);
     return () => {
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('wheel', onWheel, true);
       window.removeEventListener('contextmenu', onCtx, true);
     };
   }, [capturing, bindings, onChangeBindings]);
@@ -119,7 +136,7 @@ export function SettingsView({ bindings, onChangeBindings }: Props) {
         </div>
 
         <p style={{ fontSize: 12.5, color: 'var(--text-dim)', marginBottom: 14 }}>
-          各項目をクリックして、割り当てたいキーまたはマウスボタンを押してください（Escでキャンセル）。砲塔エイムは常にマウス追従です。
+          各項目をクリックして、割り当てたいキー、マウスボタン、またはホイールを操作してください（Escでキャンセル）。ADS中のみ発砲でき、砲塔はマウスに追従します。視点切替・回転・ズームも再割り当てできます。
         </p>
 
         {BIND_ITEMS.map((item) => {

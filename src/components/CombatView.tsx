@@ -23,7 +23,7 @@ import type {
   VehicleLoadout,
 } from '../../shared/types.ts';
 import { sound } from '../audio.ts';
-import { CombatRenderer } from '../render/renderer.ts';
+import { CombatRenderer3D } from '../render/renderer3d.ts';
 
 interface Props {
   mode: GameMode;
@@ -185,11 +185,9 @@ export function CombatView({
   onAbort,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rendererRef = useRef(new CombatRenderer());
+  const rendererRef = useRef(new CombatRenderer3D());
   const keysRef = useRef(new Set<string>());
   const mouseScreenRef = useRef({ x: 500, y: 350 });
-  const mouseWorldRef = useRef({ x: 700, y: 450 });
-  const camRef = useRef({ camX: 700, camY: 450, scale: 1 });
   const bindingsRef = useRef(bindings);
   bindingsRef.current = bindings;
   const pvpSnapRef = useRef<MatchSnapshot | null>(null);
@@ -200,12 +198,21 @@ export function CombatView({
   const pveFinishedRef = useRef(false);
   const lastInputSentRef = useRef(0);
   const adsWarnTimerRef = useRef(0);
+  const [renderError, setRenderError] = useState<string | null>(null);
 
   const [hudState, setHudState] = useState<{
     snapshot: MatchSnapshot | null;
     wave: number;
     showAdsWarn: boolean;
-  }>({ snapshot: null, wave: 1, showAdsWarn: false });
+    cameraMode: string;
+    aimPosition: { x: number; y: number };
+  }>({
+    snapshot: null,
+    wave: 1,
+    showAdsWarn: false,
+    cameraMode: '三人称',
+    aimPosition: { x: 500, y: 350 },
+  });
 
   // Input listeners (all remappable + Alt/contextmenu prevented!)
   useEffect(() => {
@@ -222,6 +229,12 @@ export function CombatView({
       ) {
         e.preventDefault();
       }
+      if (e.code === bindingsRef.current.camera && !e.repeat) {
+        rendererRef.current.cycleCamera();
+        setHudState((current) => ({ ...current, cameraMode: rendererRef.current.cameraModeLabel }));
+      }
+      if (e.code === bindingsRef.current.cameraZoomIn && !e.repeat) rendererRef.current.zoomBy(120);
+      if (e.code === bindingsRef.current.cameraZoomOut && !e.repeat) rendererRef.current.zoomBy(-120);
       keysRef.current.add(e.code);
     };
 
@@ -235,7 +248,11 @@ export function CombatView({
     const onMouseMove = (e: MouseEvent) => {
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect) return;
-      mouseScreenRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const next = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      if (keysRef.current.has(bindingsRef.current.cameraOrbit)) {
+        rendererRef.current.orbit(next.x - mouseScreenRef.current.x, next.y - mouseScreenRef.current.y);
+      }
+      mouseScreenRef.current = next;
     };
 
     const onMouseDown = (e: MouseEvent) => {
@@ -248,6 +265,12 @@ export function CombatView({
     };
 
     const onCtx = (e: MouseEvent) => e.preventDefault();
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const binding = e.deltaY < 0 ? 'WheelUp' : 'WheelDown';
+      if (binding === bindingsRef.current.cameraZoomIn) rendererRef.current.zoomBy(120);
+      if (binding === bindingsRef.current.cameraZoomOut) rendererRef.current.zoomBy(-120);
+    };
     const onBlur = () => keysRef.current.clear();
 
     window.addEventListener('keydown', onKeyDown, { passive: false });
@@ -256,6 +279,7 @@ export function CombatView({
     window.addEventListener('mousedown', onMouseDown);
     window.addEventListener('mouseup', onMouseUp);
     window.addEventListener('contextmenu', onCtx);
+    window.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('blur', onBlur);
 
     return () => {
@@ -265,6 +289,7 @@ export function CombatView({
       window.removeEventListener('mousedown', onMouseDown);
       window.removeEventListener('mouseup', onMouseUp);
       window.removeEventListener('contextmenu', onCtx);
+      window.removeEventListener('wheel', onWheel);
       window.removeEventListener('blur', onBlur);
     };
   }, []);
@@ -273,6 +298,18 @@ export function CombatView({
   useEffect(() => {
     const renderer = rendererRef.current;
     renderer.reset();
+    setRenderError(null);
+    const canvas = canvasRef.current;
+    if (!canvas) {
+      setRenderError('3D描画キャンバスを初期化できません。');
+      return () => renderer.dispose();
+    }
+    try {
+      renderer.initialize(canvas);
+    } catch (error) {
+      setRenderError(error instanceof Error ? error.message : '3D描画の初期化に失敗しました。');
+      return () => renderer.dispose();
+    }
     pveFinishedRef.current = false;
     waveRef.current = 1;
     bossesClearedRef.current = 0;
@@ -383,16 +420,18 @@ export function CombatView({
         adsWarnTimerRef.current = 0.9;
       }
 
-      const cam = camRef.current;
-      const wx = (mouseScreenRef.current.x - canvasW / 2) / cam.scale + cam.camX;
-      const wy = (mouseScreenRef.current.y - canvasH / 2) / cam.scale + cam.camY;
-      mouseWorldRef.current = { x: wx, y: wy };
+      const aim = renderer.screenToWorld(
+        mouseScreenRef.current.x,
+        mouseScreenRef.current.y,
+        canvasW,
+        canvasH
+      );
 
       return {
         throttle: (up ? 1 : 0) - (down ? 1 : 0),
         steer: (right ? 1 : 0) - (left ? 1 : 0),
-        aimX: wx,
-        aimY: wy,
+        aimX: aim.x,
+        aimY: aim.y,
         ads,
         fire,
         dash,
@@ -409,7 +448,6 @@ export function CombatView({
       lastTime = now;
       adsWarnTimerRef.current = Math.max(0, adsWarnTimerRef.current - dt);
 
-      const canvas = canvasRef.current;
       if (!canvas) {
         rafId = requestAnimationFrame(loop);
         return;
@@ -420,9 +458,6 @@ export function CombatView({
         canvas.width = Math.round(rect.width * dpr);
         canvas.height = Math.round(rect.height * dpr);
       }
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
 
       const myInput = sampleInput(rect.width, rect.height);
       let activeSnap: MatchSnapshot | null = null;
@@ -537,19 +572,8 @@ export function CombatView({
       }
 
       if (activeSnap) {
-        renderer.update(dt, activeSnap);
-        ctx.save();
-        ctx.scale(dpr, dpr);
-        camRef.current = renderer.render(
-          ctx,
-          rect.width,
-          rect.height,
-          arena,
-          activeSnap,
-          myId,
-          mouseWorldRef.current
-        );
-        ctx.restore();
+        renderer.update(dt);
+        renderer.render(canvas, arena, activeSnap, myId);
       }
 
       hudTimer += dt;
@@ -559,6 +583,8 @@ export function CombatView({
           snapshot: { ...activeSnap },
           wave: waveRef.current,
           showAdsWarn: adsWarnTimerRef.current > 0,
+          cameraMode: renderer.cameraModeLabel,
+          aimPosition: { ...mouseScreenRef.current },
         });
       }
 
@@ -566,7 +592,10 @@ export function CombatView({
     };
 
     rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      renderer.dispose();
+    };
   }, [mode, arenaId, myId, profile, localDuel, timeLimit]);
 
   const snap = hudState.snapshot;
@@ -580,6 +609,22 @@ export function CombatView({
   return (
     <div className="combat-root">
       <canvas ref={canvasRef} className="combat-canvas" />
+      {!renderError && (
+        <div
+          className={`combat-crosshair ${me?.ads ? 'combat-crosshair-ads' : ''}`}
+          style={{ left: hudState.aimPosition.x, top: hudState.aimPosition.y }}
+          aria-hidden="true"
+        />
+      )}
+      {renderError && (
+        <div className="combat-error-overlay">
+          <div className="combat-error-card">
+            <strong>3D描画を開始できません</strong>
+            <span>{renderError}</span>
+            <button className="btn btn-primary" onClick={onAbort}>ロビーへ戻る</button>
+          </div>
+        </div>
+      )}
 
       <div className="hud-layer">
         {/* TOP HUD */}
@@ -718,6 +763,9 @@ export function CombatView({
               <span><span className="keycap">{formatKeyCode(bindings.ads)}長押し</span> ADS</span>
               <span><span className="keycap">{formatKeyCode(bindings.fire)}</span> 発射</span>
               <span><span className="keycap">{formatKeyCode(bindings.dash)}</span> ダッシュ</span>
+              <span><span className="keycap">{formatKeyCode(bindings.camera)}</span> 視点: {hudState.cameraMode}</span>
+              <span><span className="keycap">{formatKeyCode(bindings.cameraOrbit)}長押し+マウス</span> 視点回転</span>
+              <span><span className="keycap">{formatKeyCode(bindings.cameraZoomIn)} / {formatKeyCode(bindings.cameraZoomOut)}</span> ズーム</span>
             </div>
           </div>
 
