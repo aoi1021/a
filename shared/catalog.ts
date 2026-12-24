@@ -461,10 +461,6 @@ export const DEFAULT_KEYBINDINGS: KeyBindings = {
   fire: 'Mouse0',
   dash: 'Mouse2',
   reload: 'KeyR',
-  camera: 'KeyV',
-  cameraOrbit: 'Mouse1',
-  cameraZoomIn: 'WheelUp',
-  cameraZoomOut: 'WheelDown',
 };
 
 export function formatKeyCode(code: string): string {

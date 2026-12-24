@@ -23,7 +23,7 @@ import type {
   VehicleLoadout,
 } from '../../shared/types.ts';
 import { sound } from '../audio.ts';
-import { CombatRenderer3D } from '../render/renderer3d.ts';
+import { RealisticCombatRenderer } from '../render/renderer-realistic.ts';
 
 interface Props {
   mode: GameMode;
@@ -185,7 +185,7 @@ export function CombatView({
   onAbort,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const rendererRef = useRef(new CombatRenderer3D());
+  const rendererRef = useRef(new RealisticCombatRenderer());
   const keysRef = useRef(new Set<string>());
   const mouseScreenRef = useRef({ x: 500, y: 350 });
   const bindingsRef = useRef(bindings);
@@ -204,13 +204,11 @@ export function CombatView({
     snapshot: MatchSnapshot | null;
     wave: number;
     showAdsWarn: boolean;
-    cameraMode: string;
     aimPosition: { x: number; y: number };
   }>({
     snapshot: null,
     wave: 1,
     showAdsWarn: false,
-    cameraMode: '三人称',
     aimPosition: { x: 500, y: 350 },
   });
 
@@ -229,12 +227,6 @@ export function CombatView({
       ) {
         e.preventDefault();
       }
-      if (e.code === bindingsRef.current.camera && !e.repeat) {
-        rendererRef.current.cycleCamera();
-        setHudState((current) => ({ ...current, cameraMode: rendererRef.current.cameraModeLabel }));
-      }
-      if (e.code === bindingsRef.current.cameraZoomIn && !e.repeat) rendererRef.current.zoomBy(120);
-      if (e.code === bindingsRef.current.cameraZoomOut && !e.repeat) rendererRef.current.zoomBy(-120);
       keysRef.current.add(e.code);
     };
 
@@ -249,9 +241,6 @@ export function CombatView({
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect) return;
       const next = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-      if (keysRef.current.has(bindingsRef.current.cameraOrbit)) {
-        rendererRef.current.orbit(next.x - mouseScreenRef.current.x, next.y - mouseScreenRef.current.y);
-      }
       mouseScreenRef.current = next;
     };
 
@@ -267,9 +256,7 @@ export function CombatView({
     const onCtx = (e: MouseEvent) => e.preventDefault();
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const binding = e.deltaY < 0 ? 'WheelUp' : 'WheelDown';
-      if (binding === bindingsRef.current.cameraZoomIn) rendererRef.current.zoomBy(120);
-      if (binding === bindingsRef.current.cameraZoomOut) rendererRef.current.zoomBy(-120);
+      rendererRef.current.zoomBy(e.deltaY);
     };
     const onBlur = () => keysRef.current.clear();
 
@@ -583,7 +570,6 @@ export function CombatView({
           snapshot: { ...activeSnap },
           wave: waveRef.current,
           showAdsWarn: adsWarnTimerRef.current > 0,
-          cameraMode: renderer.cameraModeLabel,
           aimPosition: { ...mouseScreenRef.current },
         });
       }
@@ -763,9 +749,7 @@ export function CombatView({
               <span><span className="keycap">{formatKeyCode(bindings.ads)}長押し</span> ADS</span>
               <span><span className="keycap">{formatKeyCode(bindings.fire)}</span> 発射</span>
               <span><span className="keycap">{formatKeyCode(bindings.dash)}</span> ダッシュ</span>
-              <span><span className="keycap">{formatKeyCode(bindings.camera)}</span> 視点: {hudState.cameraMode}</span>
-              <span><span className="keycap">{formatKeyCode(bindings.cameraOrbit)}長押し+マウス</span> 視点回転</span>
-              <span><span className="keycap">{formatKeyCode(bindings.cameraZoomIn)} / {formatKeyCode(bindings.cameraZoomOut)}</span> ズーム</span>
+              <span><span className="keycap">ホイール</span> ズーム</span>
             </div>
           </div>
 
