@@ -429,6 +429,10 @@ export interface KeyBindings {
   fire: string;
   dash: string;
   reload: string;
+  camera: string;
+  cameraOrbit: string;
+  cameraZoomIn: string;
+  cameraZoomOut: string;
 }
 
 export interface QueueStatus {
