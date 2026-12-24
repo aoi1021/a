@@ -27,11 +27,13 @@ import { SkillTreeView } from './components/SkillTreeView.tsx';
 import { TopBar, type Screen } from './components/TopBar.tsx';
 import {
   apiFetchProfile,
+  apiFinishLocalDuel,
   apiFinishPvE,
   apiRespecSkills,
   apiSaveProfile,
   apiUnlockSkill,
   GameSocket,
+  getIsStaticMode,
 } from './net.ts';
 import { getOrCreatePlayerId, loadKeyBindings, saveKeyBindings } from './storage.ts';
 
@@ -40,6 +42,7 @@ interface ActiveMatchInfo {
   arenaId: ArenaId;
   timeLimit: number;
   opponentName?: string;
+  localDuel?: boolean;
 }
 
 export function App() {
@@ -60,6 +63,9 @@ export function App() {
   const [pvpSnapshot, setPvpSnapshot] = useState<MatchSnapshot | null>(null);
   const [lastResult, setLastResult] = useState<MatchResultSummary | null>(null);
 
+  const queueTimerRef = useRef<number | null>(null);
+  const [staticMode, setStaticMode] = useState(false);
+
   const showToast = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 2600);
@@ -71,10 +77,13 @@ export function App() {
     const pid = playerIdRef.current;
 
     apiFetchProfile(pid)
-      .then(({ profile: p, season: s }) => {
+      .then(({ profile: p, season: s, staticMode: isStatic }) => {
         if (!mounted) return;
         setProfile(p);
         setSeason(s.season);
+        setStaticMode(isStatic);
+
+        if (isStatic) return;
 
         const sock = new GameSocket(p.id, p.name);
         socketRef.current = sock;
@@ -129,6 +138,7 @@ export function App() {
 
     return () => {
       mounted = false;
+      if (queueTimerRef.current !== null) clearInterval(queueTimerRef.current);
       socketRef.current?.close();
       socketRef.current = null;
     };
@@ -207,6 +217,45 @@ export function App() {
   };
 
   const handleQueueMode = (mode: 'ranked' | 'master' | 'casual') => {
+    if (getIsStaticMode() || staticMode) {
+      if (queueTimerRef.current !== null) clearInterval(queueTimerRef.current);
+      let elapsed = 0;
+      const botFallbackAt = 2;
+      setQueueStatus({
+        mode,
+        elapsed: 0,
+        psBandPct: 8,
+        mmrBand: 140,
+        searching: true,
+        botFallbackAt,
+      });
+      setScreen('matching');
+      queueTimerRef.current = window.setInterval(() => {
+        elapsed += 1;
+        if (elapsed >= botFallbackAt) {
+          if (queueTimerRef.current !== null) {
+            clearInterval(queueTimerRef.current);
+            queueTimerRef.current = null;
+          }
+          setQueueStatus(null);
+          const arenaId: ArenaId = Math.random() < 0.5 ? 'scrap_yard' : 'crimson_pit';
+          setActiveMatch({ mode, arenaId, timeLimit: 180, localDuel: true });
+          setPvpSnapshot(null);
+          setScreen('combat');
+        } else {
+          setQueueStatus({
+            mode,
+            elapsed,
+            psBandPct: 8 + elapsed * 4,
+            mmrBand: 140 + elapsed * 65,
+            searching: true,
+            botFallbackAt,
+          });
+        }
+      }, 1000);
+      return;
+    }
+
     socketRef.current?.joinQueue(mode);
     setQueueStatus({
       mode,
@@ -278,10 +327,23 @@ export function App() {
         profile={profile}
         bindings={bindings}
         myId={profile.id}
+        localDuel={activeMatch.localDuel}
         pvpSnapshot={pvpSnapshot}
         opponentName={activeMatch.opponentName}
         onSendInput={sendInput}
         onPvEFinish={handlePvEFinish}
+        onLocalDuelFinish={(summary) => {
+          const { profile: updated, result } = apiFinishLocalDuel({
+            playerId: profile.id,
+            mode: activeMatch.mode,
+            ...summary,
+          });
+          setProfile(updated);
+          setLastResult(result);
+          setActiveMatch(null);
+          setScreen('result');
+          sound.playResult(result.victory);
+        }}
         onAbort={() => {
           setActiveMatch(null);
           setPvpSnapshot(null);
@@ -299,7 +361,13 @@ export function App() {
         screen={screen}
         profile={profile}
         onNavigate={(s) => {
-          if (screen === 'matching') socketRef.current?.cancelQueue();
+          if (screen === 'matching') {
+            if (queueTimerRef.current !== null) {
+              clearInterval(queueTimerRef.current);
+              queueTimerRef.current = null;
+            }
+            socketRef.current?.cancelQueue();
+          }
           setScreen(s);
         }}
       />
@@ -338,6 +406,10 @@ export function App() {
           <MatchingView
             status={queueStatus}
             onCancel={() => {
+              if (queueTimerRef.current !== null) {
+                clearInterval(queueTimerRef.current);
+                queueTimerRef.current = null;
+              }
               socketRef.current?.cancelQueue();
               setQueueStatus(null);
               setScreen('lobby');
@@ -350,16 +422,71 @@ export function App() {
             playerId={profile.id}
             room={roomState}
             error={roomError}
-            onCreate={() => socketRef.current?.createRoom()}
-            onJoin={(code) => socketRef.current?.joinRoom(code)}
+            onCreate={() => {
+              if (getIsStaticMode() || staticMode) {
+                setRoomState({
+                  code: 'LOCAL1',
+                  hostId: profile.id,
+                  settings: { arenaId: 'scrap_yard', timeLimit: 180, progressionEnabled: true },
+                  members: [
+                    {
+                      id: profile.id,
+                      name: profile.name,
+                      ready: true,
+                      isHost: true,
+                      powerScore: 100,
+                      preset: profile.selectedPreset,
+                      skin: profile.selectedSkin,
+                      title: profile.selectedTitle,
+                      rankLabel: profile.rankTier,
+                    },
+                  ],
+                  status: 'lobby',
+                });
+                setRoomError('※静的公開版のため対人はAIスパーリングで動作します（リアルタイム1v1はNodeサーバー起動時に利用可）');
+                return;
+              }
+              socketRef.current?.createRoom();
+            }}
+            onJoin={(code) => {
+              if (getIsStaticMode() || staticMode) {
+                setRoomError('※静的公開版ではルームコード参加は無効です。AIスパーリングをお試しください。');
+                return;
+              }
+              socketRef.current?.joinRoom(code);
+            }}
             onLeave={() => {
               socketRef.current?.leaveRoom();
               setRoomState(null);
               setScreen('lobby');
             }}
-            onUpdateSettings={(s: Partial<FriendRoomSettings>) => socketRef.current?.updateRoomSettings(s)}
-            onToggleReady={() => socketRef.current?.toggleRoomReady()}
-            onStart={(allowBotTest) => socketRef.current?.startRoomMatch(allowBotTest)}
+            onUpdateSettings={(s: Partial<FriendRoomSettings>) => {
+              if (getIsStaticMode() || staticMode) {
+                setRoomState((prev) =>
+                  prev ? { ...prev, settings: { ...prev.settings, ...s } } : prev
+                );
+                return;
+              }
+              socketRef.current?.updateRoomSettings(s);
+            }}
+            onToggleReady={() => {
+              if (getIsStaticMode() || staticMode) return;
+              socketRef.current?.toggleRoomReady();
+            }}
+            onStart={(allowBotTest) => {
+              if (getIsStaticMode() || staticMode) {
+                setActiveMatch({
+                  mode: 'friend',
+                  arenaId: roomState?.settings.arenaId ?? 'scrap_yard',
+                  timeLimit: roomState?.settings.timeLimit ?? 180,
+                  localDuel: true,
+                });
+                setPvpSnapshot(null);
+                setScreen('combat');
+                return;
+              }
+              socketRef.current?.startRoomMatch(allowBotTest);
+            }}
           />
         )}
 

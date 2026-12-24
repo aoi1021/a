@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { LogOut, ShieldAlert } from 'lucide-react';
 import { computeAIInput } from '../../shared/ai.ts';
 import { ARENAS } from '../../shared/arenas.ts';
-import { formatKeyCode, GRID_COLS, GRID_ROWS, WEAPON_CATALOG } from '../../shared/catalog.ts';
+import { formatKeyCode, GRID_COLS, GRID_ROWS, MASTER_PRESETS, WEAPON_CATALOG } from '../../shared/catalog.ts';
 import {
+  computeVehicleStats,
   createInitialZone,
   createVehicleEntity,
   stepSimulation,
 } from '../../shared/physics.ts';
+import { pickLocalBotOpponent } from '../localBackend.ts';
 import type {
   ArenaId,
   CombatEvent,
@@ -30,6 +32,7 @@ interface Props {
   profile: PlayerProfile;
   bindings: KeyBindings;
   myId: string;
+  localDuel?: boolean;
   pvpSnapshot?: MatchSnapshot | null;
   opponentName?: string;
   onSendInput?: (input: InputState) => void;
@@ -42,6 +45,17 @@ interface Props {
     shotsFired: number;
     distanceMoved: number;
     duration: number;
+  }) => void;
+  onLocalDuelFinish?: (summary: {
+    victory: boolean;
+    isDraw: boolean;
+    opponentName: string;
+    damageDealt: number;
+    partsBroken: number;
+    shotsFired: number;
+    distanceMoved: number;
+    duration: number;
+    zoneActive: boolean;
   }) => void;
   onAbort: () => void;
 }
@@ -162,10 +176,12 @@ export function CombatView({
   profile,
   bindings,
   myId,
+  localDuel,
   pvpSnapshot,
   opponentName,
   onSendInput,
   onPvEFinish,
+  onLocalDuelFinish,
   onAbort,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -264,7 +280,7 @@ export function CombatView({
 
     const arena = ARENAS[arenaId];
 
-    // Initialize local PvE state if mode === 'pve'
+    // Initialize local PvE OR local 1v1 Duel state (used on static GitHub Pages)
     let localState: MatchSnapshot | null = null;
     if (mode === 'pve') {
       const player = createVehicleEntity({
@@ -297,6 +313,57 @@ export function CombatView({
         events: [],
         phase: 'countdown',
         countdown: 1.8,
+      };
+    } else if (localDuel) {
+      const normalized = mode === 'master' || mode === 'casual';
+      const myLoadout = normalized
+        ? JSON.parse(JSON.stringify(MASTER_PRESETS[profile.selectedPreset].loadout))
+        : JSON.parse(JSON.stringify(profile.loadout));
+      const myStats = computeVehicleStats(myLoadout, normalized ? [] : profile.unlockedNodes, normalized);
+      const bot = pickLocalBotOpponent(mode, myStats.powerScore);
+
+      const player = createVehicleEntity({
+        id: myId,
+        name: profile.name,
+        team: 0,
+        isBot: false,
+        skinId: profile.selectedSkin,
+        title: profile.selectedTitle,
+        rankLabel: profile.rankTier,
+        x: arena.spawns[0].x,
+        y: arena.spawns[0].y,
+        angle: arena.spawns[0].angle,
+        loadout: myLoadout,
+        unlockedNodes: normalized ? [] : [...profile.unlockedNodes],
+        normalized,
+      });
+      const enemy = createVehicleEntity({
+        id: `local_bot_${Date.now()}`,
+        name: opponentName ?? bot.name,
+        team: 1,
+        isBot: true,
+        skinId: 'rust_raider',
+        title: 'AIライバル',
+        rankLabel: mode.toUpperCase(),
+        x: arena.spawns[1].x,
+        y: arena.spawns[1].y,
+        angle: arena.spawns[1].angle,
+        loadout: bot.loadout,
+        unlockedNodes: [],
+        normalized: bot.normalized,
+      });
+
+      localState = {
+        tick: 0,
+        timeElapsed: 0,
+        timeLimit,
+        zone: createInitialZone(arena),
+        arenaId,
+        vehicles: [player, enemy],
+        projectiles: [],
+        events: [],
+        phase: 'countdown',
+        countdown: 2.0,
       };
     }
 
@@ -421,6 +488,35 @@ export function CombatView({
         }
 
         activeSnap = localState;
+      } else if (localDuel && localState) {
+        const inputs: Record<string, InputState> = { [myId]: myInput };
+        for (const v of localState.vehicles) {
+          if (v.team === 1 && v.alive) {
+            inputs[v.id] = computeAIInput(v, localState, arena, mode === 'master' ? 0.8 : 0.7);
+          }
+        }
+        const evs = stepSimulation(localState, arena, inputs, dt, { isPvE: false });
+        if (evs.length > 0) {
+          renderer.ingestEvents(evs);
+          playCombatSounds(evs);
+        }
+        if (localState.phase === 'ended' && !pveFinishedRef.current) {
+          pveFinishedRef.current = true;
+          const me = localState.vehicles.find((v) => v.id === myId)!;
+          const opp = localState.vehicles.find((v) => v.team === 1)!;
+          onLocalDuelFinish?.({
+            victory: me.alive && !opp.alive,
+            isDraw: !me.alive && !opp.alive,
+            opponentName: opp.name,
+            damageDealt: me.damageDealt,
+            partsBroken: me.partsDestroyed,
+            shotsFired: me.shotsFired,
+            distanceMoved: me.distanceMoved,
+            duration: localState.timeElapsed,
+            zoneActive: localState.zone.active,
+          });
+        }
+        activeSnap = localState;
       } else {
         // Networked PvP
         if (onSendInput && now - lastInputSentRef.current >= 32) {
@@ -471,7 +567,7 @@ export function CombatView({
 
     rafId = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(rafId);
-  }, [mode, arenaId, myId, profile]);
+  }, [mode, arenaId, myId, profile, localDuel, timeLimit]);
 
   const snap = hudState.snapshot;
   const me = snap?.vehicles.find((v) => v.id === myId);
